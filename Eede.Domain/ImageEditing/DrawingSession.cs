@@ -6,6 +6,7 @@ using System.Linq;
 using Eede.Domain.ImageEditing.Blending;
 using Eede.Domain.ImageEditing.DrawingTools;
 using Eede.Domain.ImageEditing.History;
+using Eede.Domain.Palettes;
 using Eede.Domain.SharedKernel;
 
 namespace Eede.Domain.ImageEditing
@@ -222,6 +223,23 @@ namespace Eede.Domain.ImageEditing
                 MaxUndoCount);
         }
 
+        public DrawingSession PushPaletteUpdate(Guid tabId, Palette before, Palette after)
+        {
+            ArgumentNullException.ThrowIfNull(before);
+            ArgumentNullException.ThrowIfNull(after);
+            if (before.Equals(after)) return this;
+
+            var (newUndoStack, newUndoCount) = PushUndoStack(new PaletteHistoryItem(tabId, before, after));
+            return new DrawingSession(
+                Buffer,
+                SelectingArea,
+                PreviewContent,
+                newUndoStack,
+                ImmutableStack<IHistoryItem>.Empty,
+                newUndoCount,
+                MaxUndoCount);
+        }
+
         /// <summary>
         /// 現在の選択範囲を更新した新しいセッションを返す。履歴には追加されない。
         /// </summary>
@@ -283,6 +301,18 @@ namespace Eede.Domain.ImageEditing
                     MaxUndoCount);
                 return new UndoResult(nextSession, dockItem);
             }
+            else if (historyItem is PaletteHistoryItem paletteItem)
+            {
+                var nextSession = new DrawingSession(
+                    Buffer,
+                    SelectingArea,
+                    null,
+                    newUndoStack,
+                    RedoStack.Push(paletteItem),
+                    newUndoCount,
+                    MaxUndoCount);
+                return new UndoResult(nextSession, paletteItem);
+            }
 
             throw new InvalidOperationException("Unknown history item type.");
         }
@@ -339,6 +369,19 @@ namespace Eede.Domain.ImageEditing
                     newUndoCount,
                     MaxUndoCount);
                 return new RedoResult(nextSession, dockItem);
+            }
+            else if (historyItem is PaletteHistoryItem paletteItem)
+            {
+                var (newUndoStack, newUndoCount) = PushUndoStack(paletteItem);
+                var nextSession = new DrawingSession(
+                    Buffer,
+                    SelectingArea,
+                    null,
+                    newUndoStack,
+                    newRedoStack,
+                    newUndoCount,
+                    MaxUndoCount);
+                return new RedoResult(nextSession, paletteItem);
             }
 
             throw new InvalidOperationException("Unknown history item type.");

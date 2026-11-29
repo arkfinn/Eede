@@ -91,6 +91,8 @@ public partial class MainViewModel : ViewModelBase
 
     [Reactive] public partial IImageBlender PullBlender { get; set; }
     [Reactive] public partial IDockable? ActiveDockable { get; set; }
+    public event EventHandler<DockPictureViewModel>? PictureActivationRequested;
+    private readonly HashSet<string> _openingPaths = new(StringComparer.OrdinalIgnoreCase);
 
     [Reactive] public partial ObservableCollection<int> MinCursorSizeList { get; set; }
     [Reactive] public partial int MinCursorWidth { get; set; }
@@ -343,16 +345,14 @@ public partial class MainViewModel : ViewModelBase
                 return;
             }
 
-            DockPictureViewModel? newPicture = await OpenPicture(new Uri(path));
-            if (newPicture != null)
+            if (await OpenOrActivatePictureAsync(new Uri(path)))
             {
-                Pictures.Add(newPicture);
                 WelcomeViewModel.LoadRecentFilesCommand.Execute().Subscribe();
             }
         });
         welcomeViewModel.LoadRecentFilesCommand.Execute().Subscribe();
 
-        LoadPictureCommand = ReactiveCommand.Create<IFileStorage?>(ExecuteLoadPicture);
+        LoadPictureCommand = ReactiveCommand.CreateFromTask<IFileStorage?>(ExecuteLoadPictureAsync);
         SavePictureCommand = ReactiveCommand.Create<IFileStorage?>(ExecuteSavePicture);
         SavePictureAsCommand = ReactiveCommand.Create<IFileStorage?>(ExecuteSavePictureAs);
         PictureActionCommand = ReactiveCommand.Create<PictureActions>(ExecutePictureAction);
@@ -365,6 +365,8 @@ public partial class MainViewModel : ViewModelBase
         GetBackgroundColorCommand = ReactiveCommand.Create(() => { });
         ScalingCommand = ReactiveCommand.CreateFromTask(ExecuteScalingAsync);
         RequestCloseCommand = ReactiveCommand.CreateFromTask(RequestCloseAsync);
+        RequestCloseCommand.ThrownExceptions.Subscribe(ex =>
+            System.Diagnostics.Trace.WriteLine($"[MainViewModel] RequestCloseCommand error: {ex}"));
         DeselectCommand = ReactiveCommand.Create(() =>
         {
             DrawableCanvasViewModel.CommitSelection(true);
@@ -599,6 +601,7 @@ public partial class MainViewModel : ViewModelBase
         });
         _ = this.WhenAnyValue(x => x.IsTouchPaletteRegisterMode).Subscribe(reg => PaletteContainerViewModel.IsRegisterMode = reg);
         _ = this.WhenAnyValue(x => x.PenColor).Subscribe(color => PaletteContainerViewModel.SelectedColor = color);
+        _ = this.WhenAnyValue(x => x.FileStorage).Subscribe(storage => PaletteContainerViewModel.FileStorage = storage);
 
         _ = this.WhenAnyValue(x => x.ImageBlender)
             .Subscribe(x => DrawableCanvasViewModel.ImageBlender = x);
@@ -713,6 +716,7 @@ public partial class MainViewModel : ViewModelBase
         PaletteContainerViewModel.OnApplyColor += OnApplyPaletteColor;
         PaletteContainerViewModel.OnFetchColor += OnFetchPaletteColor;
         PaletteContainerViewModel.OnReplaceColor += OnReplacePaletteColor;
+        PaletteContainerViewModel.OnPaletteUpdated += OnPaletteUpdated;
 
         this.WhenAnyValue(x => x.IsAnimationPanelExpanded)
             .Where(expanded => !expanded)
@@ -776,6 +780,15 @@ public partial class MainViewModel : ViewModelBase
                 vm.Edited = dockItem.BeforeEdited;
             }
         }
+        else if (e.Item is PaletteHistoryItem paletteItem)
+        {
+            var tab = PaletteContainerViewModel.Tabs.FirstOrDefault(t => t.Id == paletteItem.TabId);
+            if (tab != null)
+            {
+                tab.Palette = paletteItem.Before;
+                PaletteContainerViewModel.SelectedTab = tab;
+            }
+        }
         _coordinator?.NotifyDirty();
     }
 
@@ -792,6 +805,15 @@ public partial class MainViewModel : ViewModelBase
             {
                 vm.PictureBuffer = dockItem.After;
                 vm.Edited = dockItem.AfterEdited;
+            }
+        }
+        else if (e.Item is PaletteHistoryItem paletteItem)
+        {
+            var tab = PaletteContainerViewModel.Tabs.FirstOrDefault(t => t.Id == paletteItem.TabId);
+            if (tab != null)
+            {
+                tab.Palette = paletteItem.After;
+                PaletteContainerViewModel.SelectedTab = tab;
             }
         }
         _coordinator?.NotifyDirty();
@@ -826,21 +848,16 @@ public partial class MainViewModel : ViewModelBase
 
         foreach (IStorageItem file in files)
         {
-            if (file is IStorageFile storageFile)
-            {
-                AvaloniaFileStorage.CacheFile(storageFile);
-            }
-
             if (IsSupportedImageFile(file))
             {
-                DockPictureViewModel? newPicture = await OpenPicture(file.Path);
-                if (newPicture != null)
-                {
-                    Pictures.Add(newPicture);
-                }
+                await OpenOrActivatePictureAsync(file.Path, file as IStorageFile);
             }
             else if (IsSupportedPaletteFile(file))
             {
+                if (file is IStorageFile storageFile)
+                {
+                    AvaloniaFileStorage.CacheFile(storageFile);
+                }
                 string palettePath = file.Path.IsAbsoluteUri && file.Path.IsFile
                     ? file.Path.LocalPath
                     : file.Path.ToString();
@@ -859,7 +876,7 @@ public partial class MainViewModel : ViewModelBase
         return FileClassification.IsSupportedImage(file.Name);
     }
 
-    private async void ExecuteLoadPicture(IFileStorage? storage)
+    private async Task ExecuteLoadPictureAsync(IFileStorage? storage)
     {
         var targetStorage = storage ?? FileStorage;
         if (targetStorage == null)
@@ -871,13 +888,106 @@ public partial class MainViewModel : ViewModelBase
         {
             return;
         }
-        DockPictureViewModel? newPicture = await OpenPicture(result);
-        if (newPicture != null)
+        if (await OpenOrActivatePictureAsync(result))
         {
-            Pictures.Add(newPicture);
             WelcomeViewModel.LoadRecentFilesCommand.Execute().Subscribe();
         }
+    }
 
+    private async Task<bool> OpenOrActivatePictureAsync(Uri path, IStorageFile? storageFileToCache = null)
+    {
+        string pathStr = ResolveUriToPathString(path);
+        var existing = FindOpenedPictureByPath(pathStr);
+        if (existing != null)
+        {
+            PictureActivationRequested?.Invoke(this, existing);
+            return false;
+        }
+
+        string normalizedKey = NormalizePathForComparison(pathStr);
+        if (!string.IsNullOrEmpty(normalizedKey) && !_openingPaths.Add(normalizedKey))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (storageFileToCache != null)
+            {
+                AvaloniaFileStorage.CacheFile(storageFileToCache);
+            }
+
+            DockPictureViewModel? newPicture = await OpenPicture(path);
+            if (newPicture == null)
+            {
+                return false;
+            }
+
+            var openedWhileLoading = FindOpenedPictureByPath(pathStr);
+            if (openedWhileLoading != null)
+            {
+                PictureActivationRequested?.Invoke(this, openedWhileLoading);
+                return false;
+            }
+
+            Pictures.Add(newPicture);
+            return true;
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(normalizedKey))
+            {
+                _openingPaths.Remove(normalizedKey);
+            }
+        }
+    }
+
+    private static string ResolveUriToPathString(Uri path)
+    {
+        return path.IsAbsoluteUri ? (path.IsFile ? path.LocalPath : path.ToString()) : path.OriginalString;
+    }
+
+    private DockPictureViewModel? FindOpenedPictureByPath(string? rawPath)
+    {
+        string targetKey = NormalizePathForComparison(rawPath);
+        if (string.IsNullOrEmpty(targetKey)) return null;
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        foreach (var vm in Pictures)
+        {
+            if (vm.FilePath == null || vm.FilePath.IsEmpty()) continue;
+            string existingKey = NormalizePathForComparison(vm.FilePath.ToString());
+            if (!string.IsNullOrEmpty(existingKey) && string.Equals(existingKey, targetKey, comparison))
+            {
+                return vm;
+            }
+        }
+        return null;
+    }
+
+    private static string NormalizePathForComparison(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) return string.Empty;
+
+        string candidate = rawPath.Trim();
+        if (Uri.TryCreate(candidate, UriKind.Absolute, out var uri))
+        {
+            if (!uri.IsFile) return uri.ToString();
+            candidate = uri.LocalPath;
+        }
+
+        if (System.IO.Path.IsPathRooted(candidate))
+        {
+            try
+            {
+                return System.IO.Path.GetFullPath(candidate);
+            }
+            catch
+            {
+                return candidate;
+            }
+        }
+        return candidate;
     }
 
     private void Pictures_CollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
@@ -919,6 +1029,11 @@ public partial class MainViewModel : ViewModelBase
         {
             _pullContextTracker.ClearPullContext();
         }
+
+        if (vm.FilePath != null && !vm.FilePath.IsEmpty() && FindOpenedPictureByPath(vm.FilePath.ToString()) == null)
+        {
+            AvaloniaFileStorage.InvalidateCache(vm.FilePath.ToString());
+        }
     }
 
     private async Task<DockPictureViewModel?> OpenPicture(Uri path)
@@ -953,8 +1068,17 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             Stream? stream = null;
+            // 0. 物理ローカルファイルが存在する場合はディスク上の最新実ファイルを最優先で読み込む
+            if (System.IO.Path.IsPathRooted(pathStr) && System.IO.File.Exists(pathStr))
+            {
+                stream = new FileStream(pathStr, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+
             // 1. 静的キャッシュから開く（Web版ドラッグ＆ドロップやファイルピッカー選択ファイルを確実に捕捉）
-            stream = await AvaloniaFileStorage.TryOpenReadStreamStaticAsync(pathStr);
+            if (stream == null)
+            {
+                stream = await AvaloniaFileStorage.TryOpenReadStreamStaticAsync(pathStr);
+            }
 
             // 2. FileStorage から開く
             if (stream == null && FileStorage != null)
@@ -1246,6 +1370,12 @@ public partial class MainViewModel : ViewModelBase
         }
 
         DrawingSessionViewModel.Push(updated, area, DrawableCanvasViewModel.SelectingArea, default, current);
+        _coordinator?.NotifyDirty();
+    }
+
+    private void OnPaletteUpdated(PaletteTabViewModel tab, Palette before, Palette after)
+    {
+        DrawingSessionViewModel.PushPaletteUpdate(tab.Id, before, after);
         _coordinator?.NotifyDirty();
     }
 
@@ -1695,6 +1825,21 @@ public partial class MainViewModel : ViewModelBase
 
     private void OnPaletteTabsCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
     {
+        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+        {
+            foreach (var sub in _paletteTabSubscriptions.Values)
+            {
+                sub.Dispose();
+            }
+            _paletteTabSubscriptions.Clear();
+            foreach (var tab in PaletteContainerViewModel.Tabs)
+            {
+                SetupPaletteTab(tab);
+            }
+            _coordinator?.NotifyDirty();
+            return;
+        }
+
         if (e.NewItems != null)
         {
             foreach (PaletteTabViewModel tab in e.NewItems)
@@ -1714,6 +1859,10 @@ public partial class MainViewModel : ViewModelBase
 
     private void SetupPaletteTab(PaletteTabViewModel tab)
     {
+        if (_paletteTabSubscriptions.Remove(tab, out var existing))
+        {
+            existing.Dispose();
+        }
         var subscription = tab.WhenAnyValue(x => x.Palette)
             .Skip(1)
             .Subscribe(_ => _coordinator?.NotifyDirty());

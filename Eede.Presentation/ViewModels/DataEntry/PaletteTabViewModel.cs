@@ -8,6 +8,7 @@ namespace Eede.Presentation.ViewModels.DataEntry;
 
 public partial class PaletteTabViewModel : ViewModelBase
 {
+    public Guid Id { get; } = Guid.NewGuid();
     private Palette _basePalette;
     public bool IsClosable { get; }
     public string CustomTitle { get; }

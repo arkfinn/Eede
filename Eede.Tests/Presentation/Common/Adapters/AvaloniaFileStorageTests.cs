@@ -57,5 +57,69 @@ namespace Eede.Tests.Presentation.Common.Adapters
             await using var writeDirB = await AvaloniaFileStorage.TryOpenWriteStreamStaticAsync(dirBPath);
             Assert.That(writeDirB, Is.Null);
         }
+
+        [Test]
+        public async Task CacheFile_InvalidatesStaleDataCache_ForSamePath_WithoutAffectingOtherDirectory()
+        {
+            var unique = Guid.NewGuid().ToString("N");
+            var dirAPath = Path.Combine(Path.GetTempPath(), $"dirA_{unique}", "same.png");
+            var dirBPath = Path.Combine(Path.GetTempPath(), $"dirB_{unique}", "same.png");
+
+            var fileA1 = new Mock<IStorageFile>();
+            fileA1.Setup(x => x.Path).Returns(new Uri(dirAPath));
+            fileA1.Setup(x => x.Name).Returns("same.png");
+            fileA1.Setup(x => x.OpenReadAsync()).ReturnsAsync(() => new MemoryStream([0x01, 0x02]));
+
+            var fileB = new Mock<IStorageFile>();
+            fileB.Setup(x => x.Path).Returns(new Uri(dirBPath));
+            fileB.Setup(x => x.Name).Returns("same.png");
+            fileB.Setup(x => x.OpenReadAsync()).ReturnsAsync(() => new MemoryStream([0x09, 0x08]));
+
+            AvaloniaFileStorage.CacheFile(fileA1.Object);
+            await using (var s = await AvaloniaFileStorage.TryOpenReadStreamStaticAsync(dirAPath))
+            {
+                Assert.That(s, Is.Not.Null);
+            }
+
+            AvaloniaFileStorage.CacheFile(fileB.Object);
+            await using (var s = await AvaloniaFileStorage.TryOpenReadStreamStaticAsync(dirBPath))
+            {
+                Assert.That(s, Is.Not.Null);
+            }
+
+            // dirA のみ内容更新した新しい IStorageFile で再キャッシュ
+            var fileA2 = new Mock<IStorageFile>();
+            fileA2.Setup(x => x.Path).Returns(new Uri(dirAPath));
+            fileA2.Setup(x => x.Name).Returns("same.png");
+            fileA2.Setup(x => x.OpenReadAsync()).ReturnsAsync(() => new MemoryStream([0xAA, 0xBB]));
+            AvaloniaFileStorage.CacheFile(fileA2.Object);
+
+            await using var readA = await AvaloniaFileStorage.TryOpenReadStreamStaticAsync(dirAPath);
+            Assert.That(readA, Is.Not.Null);
+            using var msA = new MemoryStream();
+            await readA!.CopyToAsync(msA);
+            Assert.That(msA.ToArray(), Is.EqualTo(new byte[] { 0xAA, 0xBB }));
+
+            await using var readB = await AvaloniaFileStorage.TryOpenReadStreamStaticAsync(dirBPath);
+            Assert.That(readB, Is.Not.Null);
+            using var msB = new MemoryStream();
+            await readB!.CopyToAsync(msB);
+            Assert.That(msB.ToArray(), Is.EqualTo(new byte[] { 0x09, 0x08 }));
+
+            // 空バイトでの UpdateCacheDataIfCached は既存キャッシュを汚染しないこと
+            AvaloniaFileStorage.UpdateCacheDataIfCached(dirBPath, Array.Empty<byte>());
+            await using var readBAfterEmptyUpdate = await AvaloniaFileStorage.TryOpenReadStreamStaticAsync(dirBPath);
+            Assert.That(readBAfterEmptyUpdate, Is.Not.Null);
+            using var msBAfterEmpty = new MemoryStream();
+            await readBAfterEmptyUpdate!.CopyToAsync(msBAfterEmpty);
+            Assert.That(msBAfterEmpty.ToArray(), Is.EqualTo(new byte[] { 0x09, 0x08 }));
+
+            // InvalidateCache(dirA) で dirA のみ破棄され、dirB は影響を受けないこと
+            AvaloniaFileStorage.InvalidateCache(dirAPath);
+            Assert.That(await AvaloniaFileStorage.TryOpenReadStreamStaticAsync(dirAPath), Is.Null);
+            await using var readBAfterInvalidate = await AvaloniaFileStorage.TryOpenReadStreamStaticAsync(dirBPath);
+            Assert.That(readBAfterInvalidate, Is.Not.Null);
+            AvaloniaFileStorage.InvalidateCache(dirBPath);
+        }
     }
 }

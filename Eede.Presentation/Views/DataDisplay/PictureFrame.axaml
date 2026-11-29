@@ -16,7 +16,8 @@
       <ProportionalDock x:Name="MainLayout"
                         Id="MainLayout"
                         Orientation="Horizontal">
-        <display:PictureDock Pictures="{Binding ElementName=Root, Path=Pictures}"
+        <display:PictureDock x:Name="PictureDock"
+                             Pictures="{Binding ElementName=Root, Path=Pictures}"
                              CanCreateDocument="False">
           <display:PictureDock.DocumentTemplate>
             <DocumentTemplate x:DataType="displayvm:DockPictureViewModel">

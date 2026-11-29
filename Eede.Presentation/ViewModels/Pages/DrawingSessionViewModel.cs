@@ -1,6 +1,7 @@
 using Eede.Application.Pictures;
 using Eede.Domain.ImageEditing;
 using Eede.Domain.ImageEditing.History;
+using Eede.Domain.Palettes;
 using Eede.Domain.SharedKernel;
 using ReactiveUI;
 using RxVoid = ReactiveUI.Primitives.RxVoid;
@@ -72,6 +73,15 @@ namespace Eede.Presentation.ViewModels.Pages
         public void PushDockUpdate(string dockId, Position position, Picture before, Picture after, bool beforeEdited, bool afterEdited)
         {
             _provider.Update(CurrentSession.PushDockUpdate(dockId, position, before, after, beforeEdited, afterEdited));
+        }
+
+        public void PushPaletteUpdate(Guid tabId, Palette before, Palette after)
+        {
+            var next = CurrentSession.PushPaletteUpdate(tabId, before, after);
+            if (!ReferenceEquals(next, CurrentSession))
+            {
+                _provider.Update(next);
+            }
         }
 
         public void Sync(DrawingSession session)

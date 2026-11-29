@@ -58,4 +58,19 @@ public class PaletteTabViewModelTests
         Assert.That(sut.IsDirty, Is.False);
         Assert.That(sut.Title, Is.EqualTo("一時パレット"));
     }
+
+    [AvaloniaTest]
+    public void Id_ShouldBeUniqueNonEmptyGuidPerInstance()
+    {
+        var palette = Palette.Create();
+        var tab1 = new PaletteTabViewModel(palette, null);
+        var tab2 = new PaletteTabViewModel(palette, null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(tab1.Id, Is.Not.EqualTo(System.Guid.Empty));
+            Assert.That(tab2.Id, Is.Not.EqualTo(System.Guid.Empty));
+            Assert.That(tab1.Id, Is.Not.EqualTo(tab2.Id));
+        });
+    }
 }

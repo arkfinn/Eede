@@ -17,22 +17,81 @@ namespace Eede.Presentation.Views.DataEntry;
 public partial class PaletteContainer : ReactiveUserControl<PaletteContainerViewModel>
 {
     private ScrollViewer? _headerScrollViewer;
+    private IDisposable? _confirmCloseSubscription;
 
     public PaletteContainer()
     {
         InitializeComponent();
         this.DataContextChanged += (s, e) =>
         {
-            if (DataContext is PaletteContainerViewModel vm)
-            {
-                this.BindInteraction(vm, x => x.ConfirmCloseInteraction, DoConfirmCloseAsync);
-            }
+            SyncViewModelAndInteraction();
         };
 
         this.Loaded += (s, e) =>
         {
             AttachScrollViewer();
         };
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        SyncViewModelAndInteraction();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        DisposeConfirmCloseSubscription();
+        if (_headerScrollViewer != null)
+        {
+            _headerScrollViewer.PointerWheelChanged -= OnHeaderScrollViewerPointerWheelChanged;
+            _headerScrollViewer = null;
+        }
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == FileStorageProperty)
+        {
+            SyncFileStorageToViewModel();
+        }
+    }
+
+    private void SyncViewModelAndInteraction()
+    {
+        DisposeConfirmCloseSubscription();
+
+        var vm = DataContext as PaletteContainerViewModel;
+        // 親の DataContext (MainViewModel等) を経由する2段階継承時に ReactiveUserControl.ViewModel が null のままになる現象を防止する
+        if (!ReferenceEquals(ViewModel, vm))
+        {
+            SetCurrentValue(ViewModelProperty, vm);
+        }
+
+        if (vm != null)
+        {
+            if (FileStorage != null)
+            {
+                vm.FileStorage = FileStorage;
+            }
+            _confirmCloseSubscription = vm.ConfirmCloseInteraction.RegisterHandler(DoConfirmCloseAsync);
+        }
+    }
+
+    private void SyncFileStorageToViewModel()
+    {
+        if (DataContext is PaletteContainerViewModel vm && FileStorage != null)
+        {
+            vm.FileStorage = FileStorage;
+        }
+    }
+
+    private void DisposeConfirmCloseSubscription()
+    {
+        _confirmCloseSubscription?.Dispose();
+        _confirmCloseSubscription = null;
     }
 
     private void AttachScrollViewer()
@@ -94,6 +153,12 @@ public partial class PaletteContainer : ReactiveUserControl<PaletteContainerView
 
     private async Task DoConfirmCloseAsync(IInteractionContext<PaletteTabViewModel, SaveAlertResult> interaction)
     {
+        if (interaction.Input is null)
+        {
+            interaction.SetOutput(SaveAlertResult.Cancel);
+            return;
+        }
+
         string displayName = string.IsNullOrEmpty(interaction.Input.FilePath)
             ? interaction.Input.CustomTitle
             : interaction.Input.FilePath;

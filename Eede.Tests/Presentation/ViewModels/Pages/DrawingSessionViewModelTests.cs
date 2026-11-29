@@ -1,12 +1,14 @@
 using Avalonia.Headless.NUnit;
 using Eede.Application.Pictures;
 using Eede.Domain.ImageEditing;
+using Eede.Domain.Palettes;
 using Eede.Domain.SharedKernel;
 using Eede.Presentation.ViewModels.Pages;
 using Microsoft.Reactive.Testing;
 using Moq;
 using ReactiveUI;
 using ReactiveUI.Testing;
+using System;
 
 namespace Eede.Presentation.Tests.ViewModels.Pages;
 
@@ -59,5 +61,25 @@ public class DrawingSessionViewModelTests
         scheduler.AdvanceBy(1);
 
         _mockProvider.Verify(p => p.Update(It.Is<DrawingSession>(s => s.CurrentPicture == _initialPicture)), Times.Once);
+    }
+
+    [AvaloniaTest]
+    public void DrawingSessionViewModel_PushPaletteUpdate_UpdatesOnlyWhenChanged()
+    {
+        DrawingSession session = new(_initialPicture);
+        _ = _mockProvider.Setup(p => p.CurrentSession).Returns(session);
+        DrawingSessionViewModel viewModel = new(_mockProvider.Object);
+
+        var tabId = Guid.NewGuid();
+        var before = Palette.Create();
+        var after = before.Apply(0, new ArgbColor(255, 10, 20, 30));
+
+        // 同一パレットでは Update されないこと
+        viewModel.PushPaletteUpdate(tabId, before, Palette.Create());
+        _mockProvider.Verify(p => p.Update(It.IsAny<DrawingSession>()), Times.Never);
+
+        // 変化があれば Update されること
+        viewModel.PushPaletteUpdate(tabId, before, after);
+        _mockProvider.Verify(p => p.Update(It.Is<DrawingSession>(s => s.CanUndo())), Times.Once);
     }
 }

@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Dock.Model.Core;
+using Eede.Presentation.ViewModels.DataDisplay;
 using Eede.Presentation.ViewModels.General;
 using Microsoft.Extensions.DependencyInjection;
 using System.Collections;
@@ -87,6 +88,11 @@ namespace Eede.Presentation.Views.DataDisplay
         {
             get => activeDockable;
             set => SetAndRaise(ActiveDockableProperty, ref activeDockable, value);
+        }
+
+        public bool ActivatePicture(DockPictureViewModel vm)
+        {
+            return PictureDock?.ActivateDocument(vm) ?? false;
         }
     }
 }

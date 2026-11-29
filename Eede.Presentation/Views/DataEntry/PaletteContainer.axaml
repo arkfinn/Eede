@@ -96,7 +96,8 @@
                              IsRegisterMode="{Binding $parent[local:PaletteContainer].IsRegisterMode}"
                              PointerLeftButtonPressedCommand="{Binding $parent[local:PaletteContainer].((vm:PaletteContainerViewModel)DataContext).FetchColorCommand}"
                              PointerRightButtonPressedCommand="{Binding $parent[local:PaletteContainer].((vm:PaletteContainerViewModel)DataContext).ApplyColorCommand}"
-                             PointerColorReplacedCommand="{Binding $parent[local:PaletteContainer].((vm:PaletteContainerViewModel)DataContext).ReplaceColorCommand}" />
+                             PointerColorReplacedCommand="{Binding $parent[local:PaletteContainer].((vm:PaletteContainerViewModel)DataContext).ReplaceColorCommand}"
+                             PointerGradientAppliedCommand="{Binding $parent[local:PaletteContainer].((vm:PaletteContainerViewModel)DataContext).ApplyGradientCommand}" />
           <StackPanel Grid.Column="1" Orientation="Vertical" Margin="4 0">
             <Button Classes="tool" ToolTip.Tip="パレットを開く"
                     Command="{Binding $parent[local:PaletteContainer].((vm:PaletteContainerViewModel)DataContext).LoadPaletteCommand}"

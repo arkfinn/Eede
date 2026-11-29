@@ -59,18 +59,29 @@ public partial class PaletteForm : UserControl
         set => SetValue(PointerColorReplacedCommandProperty, value);
     }
 
+    public static readonly StyledProperty<ICommand?> PointerGradientAppliedCommandProperty =
+        AvaloniaProperty.Register<PaletteForm, ICommand?>(nameof(PointerGradientAppliedCommand));
+    public ICommand? PointerGradientAppliedCommand
+    {
+        get => GetValue(PointerGradientAppliedCommandProperty);
+        set => SetValue(PointerGradientAppliedCommandProperty, value);
+    }
+
     public static readonly StyledProperty<bool> IsRegisterModeProperty =
         AvaloniaProperty.Register<PaletteForm, bool>(nameof(IsRegisterMode), false);
     public bool IsRegisterMode { get => GetValue(IsRegisterModeProperty); set => SetValue(IsRegisterModeProperty, value); }
 
     private const double DRAG_THRESHOLD = 5.0;
     private const int TOUCH_LONG_PRESS_MS = 450;
+    private MouseButton _activeDragButton = MouseButton.None;
     private Point? _dragStartPosition;
     private int _dragStartSlot = -1;
     private int _hoverSlot = -1;
     private bool _isDragging;
     private bool _touchLongPressHandled;
     private DispatcherTimer? _touchLongPressTimer;
+
+    internal Palette CurrentDisplayedPalette { get; private set; } = Palette.Create();
 
     public PaletteForm()
     {
@@ -110,9 +121,21 @@ public partial class PaletteForm : UserControl
 
     private void Refresh()
     {
+        if (Palette == null) return;
+
+        bool isRightGradientDrag = _isDragging && _activeDragButton == MouseButton.Right;
+        bool showRightGradientPreview = isRightGradientDrag
+            && _dragStartSlot >= 0 && _dragStartSlot < Palette.MAX_LENGTH
+            && _hoverSlot >= 0 && _hoverSlot < Palette.MAX_LENGTH;
+
+        Palette displayPalette = showRightGradientPreview
+            ? Palette.ApplyGradient(_dragStartSlot, SelectedColor, _hoverSlot)
+            : Palette;
+        CurrentDisplayedPalette = displayPalette;
+
         Picture Buffer = PaletteBuffer;
         var directBlender = new DirectImageBlender();
-        Palette.ForEach((color, index) =>
+        displayPalette.ForEach((color, index) =>
         {
             Drawer drawer = new(Buffer, new PenStyle(directBlender, color, 1));
             int x = index % 16 * CELL_WIDTH;
@@ -121,7 +144,7 @@ public partial class PaletteForm : UserControl
             Buffer = result.Picture;
         });
 
-        if (_isDragging)
+        if (_isDragging && (!isRightGradientDrag || showRightGradientPreview))
         {
             if (_dragStartSlot >= 0 && _dragStartSlot < Palette.MAX_LENGTH)
             {
@@ -133,9 +156,9 @@ public partial class PaletteForm : UserControl
             }
         }
 
-        PaletteBitmap?.Dispose();
-        PaletteBitmap = AvaloniaBitmapAdapter.StaticConvertToBitmap(Buffer);
-        image.Source = PaletteBitmap;
+        var nextBitmap = AvaloniaBitmapAdapter.StaticConvertToBitmap(Buffer);
+        image.Source = nextBitmap;
+        PaletteBitmap = nextBitmap;
     }
 
     private static Picture DrawSlotBorder(Picture buffer, int slot, ArgbColor borderColor)
@@ -165,24 +188,32 @@ public partial class PaletteForm : UserControl
 
         if (e.Pointer.Type == PointerType.Touch)
         {
+            if (_dragStartPosition != null) return;
             HandleTouchPressSlot(number, pos, e.Pointer);
             e.Handled = true;
             return;
         }
 
+        if (_dragStartPosition != null) return;
+
         PointerPointProperties pointer = e.GetCurrentPoint(image).Properties;
         if (pointer.IsLeftButtonPressed)
         {
+            _activeDragButton = MouseButton.Left;
             _dragStartPosition = pos;
             _dragStartSlot = number;
             _hoverSlot = number;
             _isDragging = false;
             e.Pointer.Capture(image);
         }
-
-        if (pointer.IsRightButtonPressed)
+        else if (pointer.IsRightButtonPressed)
         {
-            PointerRightButtonPressedCommand?.Execute(number);
+            _activeDragButton = MouseButton.Right;
+            _dragStartPosition = pos;
+            _dragStartSlot = number;
+            _hoverSlot = number;
+            _isDragging = false;
+            e.Pointer.Capture(image);
         }
     }
 
@@ -196,6 +227,7 @@ public partial class PaletteForm : UserControl
             return;
         }
 
+        _activeDragButton = MouseButton.Left;
         _dragStartPosition = pos;
         _dragStartSlot = number;
         _hoverSlot = number;
@@ -261,16 +293,23 @@ public partial class PaletteForm : UserControl
 
         if (_dragStartPosition == null || _dragStartSlot < 0) return;
 
-        if (e.InitialPressMouseButton == MouseButton.Left || e.Pointer.Type == PointerType.Touch)
+        bool isLeftRelease = _activeDragButton == MouseButton.Left
+            && (e.InitialPressMouseButton == MouseButton.Left || e.Pointer.Type == PointerType.Touch);
+        bool isRightRelease = _activeDragButton == MouseButton.Right
+            && e.InitialPressMouseButton == MouseButton.Right;
+
+        if (!isLeftRelease && !isRightRelease) return;
+
+        Point pos = e.GetPosition(image);
+        int dropSlot = GetSlotFromPosition(pos);
+        bool wasDragging = _isDragging;
+        int startSlot = _dragStartSlot;
+
+        ResetDragState();
+        e.Pointer.Capture(null);
+
+        if (isLeftRelease)
         {
-            Point pos = e.GetPosition(image);
-            int dropSlot = GetSlotFromPosition(pos);
-            bool wasDragging = _isDragging;
-            int startSlot = _dragStartSlot;
-
-            ResetDragState();
-            e.Pointer.Capture(null);
-
             if (wasDragging)
             {
                 Refresh();
@@ -282,6 +321,21 @@ public partial class PaletteForm : UserControl
             else
             {
                 PointerLeftButtonPressedCommand?.Execute(startSlot);
+            }
+        }
+        else if (isRightRelease)
+        {
+            if (wasDragging)
+            {
+                Refresh();
+                if (dropSlot >= 0 && dropSlot != startSlot)
+                {
+                    PointerGradientAppliedCommand?.Execute((startSlot, dropSlot));
+                }
+            }
+            else
+            {
+                PointerRightButtonPressedCommand?.Execute(startSlot);
             }
         }
     }
@@ -300,6 +354,7 @@ public partial class PaletteForm : UserControl
 
     private void ResetDragState()
     {
+        _activeDragButton = MouseButton.None;
         _dragStartPosition = null;
         _dragStartSlot = -1;
         _hoverSlot = -1;
@@ -309,8 +364,9 @@ public partial class PaletteForm : UserControl
 
     private void SyncSelectionOverlayDragState()
     {
-        selectionOverlay.IsDragging = _isDragging;
-        selectionOverlay.DragStartSlot = _dragStartSlot;
-        selectionOverlay.HoverSlot = _hoverSlot;
+        bool isRightOutside = _isDragging && _activeDragButton == MouseButton.Right && _hoverSlot < 0;
+        selectionOverlay.IsDragging = _isDragging && !isRightOutside;
+        selectionOverlay.DragStartSlot = isRightOutside ? -1 : _dragStartSlot;
+        selectionOverlay.HoverSlot = isRightOutside ? -1 : _hoverSlot;
     }
 }

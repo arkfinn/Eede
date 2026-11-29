@@ -42,6 +42,7 @@ namespace Eede.Presentation.Files
             {
                 using var ms = new System.IO.MemoryStream();
                 Bitmap.Save(ms, new PngBitmapEncoderOptions());
+                byte[] savedBytes = ms.ToArray();
                 ms.Position = 0;
 
                 // 1. 静的キャッシュ経由（ブラウザ環境 / 選択済みファイル）
@@ -52,6 +53,7 @@ namespace Eede.Presentation.Files
                     {
                         await ms.CopyToAsync(cachedStream);
                         await cachedStream.FlushAsync();
+                        AvaloniaFileStorage.UpdateCacheDataIfCached(pathStr, savedBytes);
                         return SaveImageResult.Saved(WithFilePath(filePath));
                     }
                 }
@@ -65,6 +67,7 @@ namespace Eede.Presentation.Files
                         await using var stream = await storage.OpenWriteStreamAsync(uri);
                         await ms.CopyToAsync(stream);
                         await stream.FlushAsync();
+                        AvaloniaFileStorage.UpdateCacheDataIfCached(pathStr, savedBytes);
                         return SaveImageResult.Saved(WithFilePath(filePath));
                     }
                     catch
@@ -75,6 +78,7 @@ namespace Eede.Presentation.Files
 
                 // 3. 物理ファイルパスに直接保存
                 Bitmap.Save(pathStr, new PngBitmapEncoderOptions());
+                AvaloniaFileStorage.UpdateCacheDataIfCached(pathStr, savedBytes);
                 return SaveImageResult.Saved(WithFilePath(filePath));
             }
             catch (Exception ex)
@@ -100,11 +104,14 @@ namespace Eede.Presentation.Files
             {
                 using var ms = new System.IO.MemoryStream();
                 Bitmap.Save(ms, new PngBitmapEncoderOptions());
+                byte[] savedBytes = ms.ToArray();
                 ms.Position = 0;
 
                 await using var stream = await storage.OpenWriteStreamAsync(result);
                 await ms.CopyToAsync(stream);
                 await stream.FlushAsync();
+                AvaloniaFileStorage.UpdateCacheDataIfCached(pathStr, savedBytes);
+                AvaloniaFileStorage.UpdateCacheDataIfCached(result.ToString(), savedBytes);
                 return SaveImageResult.Saved(WithFilePath(filePath));
             }
             catch (Exception ex)

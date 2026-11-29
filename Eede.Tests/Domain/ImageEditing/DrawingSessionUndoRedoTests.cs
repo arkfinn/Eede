@@ -1,4 +1,6 @@
 using Eede.Domain.ImageEditing;
+using Eede.Domain.ImageEditing.History;
+using Eede.Domain.Palettes;
 using Eede.Domain.SharedKernel;
 using NUnit.Framework;
 using System;
@@ -152,5 +154,116 @@ public class DrawingSessionUndoRedoTests
         // 2回目の Redo -> 再び 200 に復元
         var r2 = u2.Session.Redo();
         Assert.That(r2.Session.CurrentPicture.AsSpan()[20], Is.EqualTo(200));
+    }
+
+    [Test]
+    public void PushPaletteUpdate_UndoRedo_ShouldMoveHistoryItemWithoutChangingCanvas()
+    {
+        var initialPicture = Picture.CreateEmpty(new PictureSize(2, 2));
+        var session = new DrawingSession(initialPicture);
+        var tabId = Guid.NewGuid();
+        var before = Palette.Create();
+        var after = before.Apply(0, new ArgbColor(255, 255, 0, 0));
+
+        var pushed = session.PushPaletteUpdate(tabId, before, after);
+        Assert.Multiple(() =>
+        {
+            Assert.That(pushed.CanUndo(), Is.True);
+            Assert.That(pushed.CanRedo(), Is.False);
+            Assert.That(pushed.CurrentPicture, Is.SameAs(initialPicture));
+        });
+
+        var undoResult = pushed.Undo();
+        Assert.Multiple(() =>
+        {
+            Assert.That(undoResult.Item, Is.TypeOf<PaletteHistoryItem>());
+            var item = (PaletteHistoryItem)undoResult.Item!;
+            Assert.That(item.TabId, Is.EqualTo(tabId));
+            Assert.That(item.Before, Is.EqualTo(before));
+            Assert.That(item.After, Is.EqualTo(after));
+            Assert.That(undoResult.Session.CurrentPicture, Is.SameAs(initialPicture));
+            Assert.That(undoResult.Session.CanUndo(), Is.False);
+            Assert.That(undoResult.Session.CanRedo(), Is.True);
+        });
+
+        var redoResult = undoResult.Session.Redo();
+        Assert.Multiple(() =>
+        {
+            Assert.That(redoResult.Item, Is.TypeOf<PaletteHistoryItem>());
+            var item = (PaletteHistoryItem)redoResult.Item!;
+            Assert.That(item.TabId, Is.EqualTo(tabId));
+            Assert.That(item.Before, Is.EqualTo(before));
+            Assert.That(item.After, Is.EqualTo(after));
+            Assert.That(redoResult.Session.CurrentPicture, Is.SameAs(initialPicture));
+            Assert.That(redoResult.Session.CanUndo(), Is.True);
+            Assert.That(redoResult.Session.CanRedo(), Is.False);
+        });
+    }
+
+    [Test]
+    public void PushPaletteUpdate_MixedWithCanvasPush_ShouldUndoAndRedoInChronologicalOrder()
+    {
+        var p0 = Picture.Create(new PictureSize(2, 2), new byte[16]);
+        var p1Bytes = new byte[16];
+        p1Bytes[0] = 100;
+        var p1 = Picture.Create(new PictureSize(2, 2), p1Bytes);
+
+        var tabId = Guid.NewGuid();
+        var pal0 = Palette.Create();
+        var pal1 = pal0.Apply(1, new ArgbColor(255, 10, 20, 30));
+
+        var s1 = new DrawingSession(p0).Push(p1);
+        var s2 = s1.PushPaletteUpdate(tabId, pal0, pal1);
+
+        // 1回目 Undo -> パレット操作が戻る（画像は p1 のまま）
+        var u1 = s2.Undo();
+        Assert.Multiple(() =>
+        {
+            Assert.That(u1.Item, Is.TypeOf<PaletteHistoryItem>());
+            Assert.That(u1.Session.CurrentPicture.AsSpan()[0], Is.EqualTo(100));
+        });
+
+        // 2回目 Undo -> 画像操作が戻る（画像は p0 へ）
+        var u2 = u1.Session.Undo();
+        Assert.Multiple(() =>
+        {
+            Assert.That(u2.Item, Is.TypeOf<CanvasHistoryItem>());
+            Assert.That(u2.Session.CurrentPicture.AsSpan()[0], Is.EqualTo(0));
+        });
+
+        // 1回目 Redo -> 画像操作がやり直される（画像は p1 へ）
+        var r1 = u2.Session.Redo();
+        Assert.Multiple(() =>
+        {
+            Assert.That(r1.Item, Is.TypeOf<CanvasHistoryItem>());
+            Assert.That(r1.Session.CurrentPicture.AsSpan()[0], Is.EqualTo(100));
+        });
+
+        // 2回目 Redo -> パレット操作がやり直される
+        var r2 = r1.Session.Redo();
+        Assert.Multiple(() =>
+        {
+            Assert.That(r2.Item, Is.TypeOf<PaletteHistoryItem>());
+            Assert.That(r2.Session.CurrentPicture.AsSpan()[0], Is.EqualTo(100));
+        });
+    }
+
+    [Test]
+    public void PushPaletteUpdate_WhenBeforeEqualsAfter_ShouldReturnSameSessionWithoutPushingHistory()
+    {
+        var initialPicture = Picture.CreateEmpty(new PictureSize(2, 2));
+        var session = new DrawingSession(initialPicture);
+        var tabId = Guid.NewGuid();
+        var palette = Palette.Create().Apply(0, new ArgbColor(255, 1, 2, 3));
+        var sameContentPalette = Palette.Create().Apply(0, new ArgbColor(255, 1, 2, 3));
+
+        var result = session.PushPaletteUpdate(tabId, palette, sameContentPalette);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.SameAs(session));
+            Assert.That(result.CanUndo(), Is.False);
+            Assert.That(result.UndoCount, Is.EqualTo(0));
+        });
     }
 }

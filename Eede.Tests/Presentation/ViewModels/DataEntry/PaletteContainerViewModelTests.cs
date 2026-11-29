@@ -522,4 +522,76 @@ public class PaletteContainerViewModelTests
             Assert.That(tab.IsDirty, Is.True);
         });
     }
+
+    [AvaloniaTest]
+    public async Task ApplyColorCommand_WhenColorChanges_ShouldUpdatePaletteAndInvokeOnPaletteUpdated()
+    {
+        var sut = new PaletteContainerViewModel(_paletteRepositoryMock.Object, _paletteSessionRepositoryMock.Object);
+        var tab = sut.SelectedTab!;
+        var before = tab.Palette;
+        var penColor = new ArgbColor(255, 255, 128, 0);
+        sut.OnApplyColor += () => penColor;
+
+        (PaletteTabViewModel Tab, Palette Before, Palette After)? updated = null;
+        int updateCount = 0;
+        sut.OnPaletteUpdated += (t, b, a) =>
+        {
+            updateCount++;
+            updated = (t, b, a);
+        };
+
+        await sut.ApplyColorCommand.Execute(3).ToTask();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(updateCount, Is.EqualTo(1));
+            Assert.That(updated, Is.Not.Null);
+            Assert.That(updated!.Value.Tab, Is.SameAs(tab));
+            Assert.That(updated.Value.Before, Is.EqualTo(before));
+            Assert.That(updated.Value.After, Is.EqualTo(tab.Palette));
+            Assert.That(tab.Palette.Fetch(3), Is.EqualTo(penColor));
+        });
+
+        // 同じ色を同じスロットに再適用しても変化がなければ発火しないこと
+        await sut.ApplyColorCommand.Execute(3).ToTask();
+        Assert.That(updateCount, Is.EqualTo(1));
+    }
+
+    [AvaloniaTest]
+    public async Task ApplyGradientCommand_WhenPaletteChanges_ShouldApplyGradientAndInvokeOnPaletteUpdated()
+    {
+        var sut = new PaletteContainerViewModel(_paletteRepositoryMock.Object, _paletteSessionRepositoryMock.Object);
+        var tab = sut.SelectedTab!;
+        var startColor = new ArgbColor(255, 0, 0, 0);
+        var endColor = new ArgbColor(255, 200, 100, 50);
+        tab.Palette = tab.Palette.Apply(4, endColor);
+        var before = tab.Palette;
+        sut.OnApplyColor += () => startColor;
+
+        (PaletteTabViewModel Tab, Palette Before, Palette After)? updated = null;
+        int updateCount = 0;
+        sut.OnPaletteUpdated += (t, b, a) =>
+        {
+            updateCount++;
+            updated = (t, b, a);
+        };
+
+        await sut.ApplyGradientCommand.Execute((2, 4)).ToTask();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(updateCount, Is.EqualTo(1));
+            Assert.That(updated, Is.Not.Null);
+            Assert.That(updated!.Value.Tab, Is.SameAs(tab));
+            Assert.That(updated.Value.Before, Is.EqualTo(before));
+            Assert.That(updated.Value.After, Is.EqualTo(tab.Palette));
+            Assert.That(tab.Palette.Fetch(2), Is.EqualTo(startColor));
+            Assert.That(tab.Palette.Fetch(3), Is.EqualTo(new ArgbColor(255, 100, 50, 25)));
+            Assert.That(tab.Palette.Fetch(4), Is.EqualTo(endColor));
+        });
+
+        // 同一内容の再実行は No-op で通知されないこと
+        await sut.ApplyGradientCommand.Execute((2, 4)).ToTask();
+        Assert.That(updateCount, Is.EqualTo(1));
+    }
 }

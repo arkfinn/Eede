@@ -319,7 +319,8 @@
 								                                                        </StackPanel>
 							</ScrollViewer>
 						</Panel>
-						<display:PictureFrame Pictures="{Binding Pictures}"
+						<display:PictureFrame x:Name="PictureFrame"
+											  Pictures="{Binding Pictures}"
 											  ActiveDockable="{Binding ActiveDockable, Mode=TwoWay}"
 											  ImageBlender="{Binding PullBlender}"
 											  BackgroundColor="{Binding CurrentBackgroundColor.Value}"

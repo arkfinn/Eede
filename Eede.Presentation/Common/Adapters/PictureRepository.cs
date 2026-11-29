@@ -36,7 +36,14 @@ namespace Eede.Presentation.Common.Adapters
             string pathStr = path.ToString();
             string extension = path.GetExtension().ToLowerInvariant();
 
-            // 1. 静的キャッシュからブラウザ/選択済みファイルを読み込む（最優先）
+            // 0. 物理ローカルファイルが存在する場合はディスク上の最新実ファイルを最優先で読み込む
+            if (Path.IsPathRooted(pathStr) && File.Exists(pathStr))
+            {
+                await using var fs = new FileStream(pathStr, FileMode.Open, FileAccess.Read, FileShare.Read);
+                return await DecodeStreamAsync(fs, extension);
+            }
+
+            // 1. 静的キャッシュからブラウザ/選択済みファイルを読み込む
             var cachedStream = await AvaloniaFileStorage.TryOpenReadStreamStaticAsync(pathStr);
             if (cachedStream != null)
             {
@@ -120,46 +127,74 @@ namespace Eede.Presentation.Common.Adapters
                 throw new NotImplementedException("Saving in .arv format is not implemented yet.");
             }
 
-            using var bitmap = _bitmapAdapter.ConvertToBitmap(picture);
-            using var ms = new MemoryStream();
-            bitmap.Save(ms, new PngBitmapEncoderOptions());
-            ms.Position = 0;
-
-            // 1. 静的キャッシュ経由で保存（最優先）
-            var cachedStream = await AvaloniaFileStorage.TryOpenWriteStreamStaticAsync(pathStr);
-            if (cachedStream != null)
+            byte[] savedBytes;
+            Bitmap? fallbackBitmap = null;
+            try
             {
-                await using (cachedStream)
+                if (_pictureCodec != null)
                 {
-                    await ms.CopyToAsync(cachedStream);
-                    await cachedStream.FlushAsync();
-                    return;
+                    savedBytes = _pictureCodec.EncodeToPng(picture);
                 }
-            }
-
-            // 2. IFileStorage 経由で保存
-            if (Uri.TryCreate(pathStr, UriKind.RelativeOrAbsolute, out var uri))
-            {
-                var fileStorage = _fileStorageProvider();
-                if (fileStorage != null)
+                else
                 {
-                    try
+                    fallbackBitmap = _bitmapAdapter.ConvertToBitmap(picture);
+                    using var bitmapMs = new MemoryStream();
+                    fallbackBitmap.Save(bitmapMs, new PngBitmapEncoderOptions());
+                    savedBytes = bitmapMs.ToArray();
+                }
+
+                using var ms = new MemoryStream(savedBytes);
+
+                // 1. 静的キャッシュ経由で保存（最優先）
+                var cachedStream = await AvaloniaFileStorage.TryOpenWriteStreamStaticAsync(pathStr);
+                if (cachedStream != null)
+                {
+                    await using (cachedStream)
                     {
-                        ms.Position = 0;
-                        await using var stream = await fileStorage.OpenWriteStreamAsync(uri);
-                        await ms.CopyToAsync(stream);
-                        await stream.FlushAsync();
+                        await ms.CopyToAsync(cachedStream);
+                        await cachedStream.FlushAsync();
+                        AvaloniaFileStorage.UpdateCacheDataIfCached(pathStr, savedBytes);
                         return;
                     }
-                    catch
+                }
+
+                // 2. IFileStorage 経由で保存
+                if (Uri.TryCreate(pathStr, UriKind.RelativeOrAbsolute, out var uri))
+                {
+                    var fileStorage = _fileStorageProvider();
+                    if (fileStorage != null)
                     {
-                        // フォールバック
+                        try
+                        {
+                            ms.Position = 0;
+                            await using var stream = await fileStorage.OpenWriteStreamAsync(uri);
+                            await ms.CopyToAsync(stream);
+                            await stream.FlushAsync();
+                            AvaloniaFileStorage.UpdateCacheDataIfCached(pathStr, savedBytes);
+                            return;
+                        }
+                        catch
+                        {
+                            // フォールバック
+                        }
                     }
                 }
-            }
 
-            // 3. 物理ファイルパスに直接保存
-            bitmap.Save(pathStr, new PngBitmapEncoderOptions());
+                // 3. 物理ファイルパスに直接保存
+                if (savedBytes.Length > 0)
+                {
+                    await File.WriteAllBytesAsync(pathStr, savedBytes);
+                }
+                else if (fallbackBitmap != null)
+                {
+                    fallbackBitmap.Save(pathStr, new PngBitmapEncoderOptions());
+                }
+                AvaloniaFileStorage.UpdateCacheDataIfCached(pathStr, savedBytes);
+            }
+            finally
+            {
+                fallbackBitmap?.Dispose();
+            }
         }
     }
 }

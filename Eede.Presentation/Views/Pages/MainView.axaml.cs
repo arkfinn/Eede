@@ -84,6 +84,13 @@ public partial class MainView : ReactiveUserControl<MainViewModel>
             disposables.Add(ViewModel.ShowCreateNewPictureModal.RegisterHandler(DoShowCreateNewFileWindowAsync));
             disposables.Add(ViewModel.ShowScalingModal.RegisterHandler(DoShowScalingWindowAsync));
 
+            EventHandler<Eede.Presentation.ViewModels.DataDisplay.DockPictureViewModel> activatePictureHandler = (_, vm) =>
+            {
+                PictureFrame?.ActivatePicture(vm);
+            };
+            ViewModel.PictureActivationRequested += activatePictureHandler;
+            disposables.Add(Disposable.Create(() => ViewModel.PictureActivationRequested -= activatePictureHandler));
+
             // DragDropハンドラの登録
             AddHandler(DragDrop.DragOverEvent, ViewModel.DragOverPicture);
             AddHandler(DragDrop.DropEvent, ViewModel.DropPicture);
@@ -121,7 +128,9 @@ public partial class MainView : ReactiveUserControl<MainViewModel>
                 {
                     if (ViewModel.IsCloseConfirmed) return;
                     args.Cancel = true;
-                    ViewModel.RequestCloseCommand.Execute().Subscribe();
+                    ViewModel.RequestCloseCommand.Execute().Subscribe(
+                        _ => { },
+                        ex => System.Diagnostics.Trace.WriteLine($"[MainView] RequestClose failed: {ex}"));
                 };
                 window.Closing += closingHandler;
                 disposables.Add(Disposable.Create(() => window.Closing -= closingHandler));

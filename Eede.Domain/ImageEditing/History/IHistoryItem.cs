@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using Eede.Domain.Palettes;
 using Eede.Domain.SharedKernel;
 
 #nullable enable
@@ -30,3 +32,5 @@ public record DiffHistoryItem(IReadOnlyList<PictureDiff> Diffs, PictureArea? Sel
 }
 
 public record DockActiveHistoryItem(string DockId, Position Position, Picture Before, Picture After, bool BeforeEdited, bool AfterEdited) : IHistoryItem;
+
+public record PaletteHistoryItem(Guid TabId, Palette Before, Palette After) : IHistoryItem;

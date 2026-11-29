@@ -41,10 +41,121 @@ namespace Eede.Presentation.Common.Adapters
         private static void RegisterCacheKey(string key, IStorageFile file, string? name)
         {
             StaticFileCache[key] = file;
-            if (!string.IsNullOrEmpty(name))
+            StaticDataCache.Remove(key);
+            if (!string.IsNullOrEmpty(name)) StaticNameCache[key] = name;
+        }
+
+        public static void InvalidateCache(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            foreach (var key in CollectRelatedCacheKeys(path, out _))
             {
-                StaticNameCache[key] = name;
+                StaticDataCache.Remove(key);
+                StaticFileCache.Remove(key);
+                StaticNameCache.Remove(key);
             }
+        }
+
+        public static void UpdateCacheDataIfCached(string? path, byte[] data)
+        {
+            if (string.IsNullOrWhiteSpace(path) || data == null || data.Length == 0) return;
+            var keys = CollectRelatedCacheKeys(path, out var matchedFile);
+            bool isCached = matchedFile != null;
+            if (!isCached)
+            {
+                foreach (var key in keys)
+                {
+                    if (StaticDataCache.ContainsKey(key) || StaticFileCache.ContainsKey(key)) { isCached = true; break; }
+                }
+            }
+            if (!isCached) return;
+            foreach (var key in keys) StaticDataCache[key] = data;
+        }
+
+        private static HashSet<string> CollectRelatedCacheKeys(string path, out IStorageFile? matchedFile)
+        {
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { path };
+            matchedFile = null;
+            bool isRooted = AddPathKeys(path, keys);
+
+            foreach (var key in new List<string>(keys))
+            {
+                if (StaticFileCache.TryGetValue(key, out matchedFile)) break;
+            }
+            if (matchedFile != null)
+            {
+                if (matchedFile.Path != null) AddUriKeys(matchedFile.Path, keys);
+                if (!string.IsNullOrEmpty(matchedFile.Name) &&
+                    StaticFileCache.TryGetValue(matchedFile.Name, out var byName) &&
+                    ReferenceEquals(byName, matchedFile))
+                {
+                    AddBasenameKeys(matchedFile.Name, keys);
+                }
+            }
+
+            byte[]? matchedBytes = null;
+            string? matchedName = null;
+            foreach (var key in new List<string>(keys))
+            {
+                if (matchedBytes == null) StaticDataCache.TryGetValue(key, out matchedBytes);
+                if (matchedName == null) StaticNameCache.TryGetValue(key, out matchedName);
+            }
+            if (!string.IsNullOrEmpty(matchedName) &&
+                (!isRooted || (matchedBytes != null && StaticDataCache.TryGetValue(matchedName, out var nb) && ReferenceEquals(nb, matchedBytes))))
+            {
+                AddBasenameKeys(matchedName, keys);
+            }
+            return keys;
+        }
+
+        private static bool AddPathKeys(string path, HashSet<string> keys)
+        {
+            if (Uri.TryCreate(path, UriKind.Absolute, out var uri))
+            {
+                AddUriKeys(uri, keys);
+                return uri.IsFile;
+            }
+            if (System.IO.Path.IsPathRooted(path))
+            {
+                TryAddFullPathKeys(path, keys);
+                return true;
+            }
+            return false;
+        }
+
+        private static void AddUriKeys(Uri uri, HashSet<string> keys)
+        {
+            keys.Add(uri.ToString());
+            keys.Add(uri.OriginalString);
+            if (!uri.IsAbsoluteUri) return;
+            keys.Add(uri.AbsoluteUri);
+            if (uri.IsFile)
+            {
+                keys.Add(uri.LocalPath);
+                TryAddFullPathKeys(uri.LocalPath, keys);
+            }
+        }
+
+        private static void TryAddFullPathKeys(string localPath, HashSet<string> keys)
+        {
+            try
+            {
+                string fullPath = System.IO.Path.GetFullPath(localPath);
+                keys.Add(fullPath);
+                if (Uri.TryCreate(fullPath, UriKind.Absolute, out var fullUri))
+                {
+                    keys.Add(fullUri.AbsoluteUri);
+                    keys.Add(fullUri.ToString());
+                }
+            }
+            catch { }
+        }
+
+        private static void AddBasenameKeys(string name, HashSet<string> keys)
+        {
+            keys.Add(name);
+            keys.Add("/" + name);
+            keys.Add("\\" + name);
         }
 
         public static void RegisterCacheData(string key, byte[] data, string? name = null)

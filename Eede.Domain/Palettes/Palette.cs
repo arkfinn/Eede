@@ -40,6 +40,60 @@ public class Palette : IEquatable<Palette>
         return new Palette(Colors.SetItem(index, value));
     }
 
+    public static ArgbColor InterpolateColor(ArgbColor startColor, ArgbColor endColor, int step, int totalSteps)
+    {
+        if (totalSteps <= 0 || step <= 0)
+        {
+            return startColor;
+        }
+        if (step >= totalSteps)
+        {
+            return endColor;
+        }
+
+        double t = (double)step / totalSteps;
+        byte a = (byte)Math.Clamp((int)Math.Round(startColor.Alpha + ((endColor.Alpha - startColor.Alpha) * t)), 0, 255);
+        byte r = (byte)Math.Clamp((int)Math.Round(startColor.Red + ((endColor.Red - startColor.Red) * t)), 0, 255);
+        byte g = (byte)Math.Clamp((int)Math.Round(startColor.Green + ((endColor.Green - startColor.Green) * t)), 0, 255);
+        byte b = (byte)Math.Clamp((int)Math.Round(startColor.Blue + ((endColor.Blue - startColor.Blue) * t)), 0, 255);
+        return new ArgbColor(a, r, g, b);
+    }
+
+    public Palette ApplyGradient(int startSlot, ArgbColor startColor, int endSlot)
+    {
+        if (startSlot < 0 || startSlot >= MAX_LENGTH)
+        {
+            throw new ArgumentOutOfRangeException(nameof(startSlot));
+        }
+        if (endSlot < 0 || endSlot >= MAX_LENGTH)
+        {
+            throw new ArgumentOutOfRangeException(nameof(endSlot));
+        }
+
+        if (startSlot == endSlot)
+        {
+            return Colors[startSlot].EqualsArgb(startColor) ? this : Apply(startSlot, startColor);
+        }
+
+        ArgbColor endColor = Colors[endSlot];
+        int steps = Math.Abs(endSlot - startSlot);
+        int direction = endSlot > startSlot ? 1 : -1;
+        ImmutableList<ArgbColor>.Builder? builder = null;
+
+        for (int k = 0; k <= steps; k++)
+        {
+            int slot = startSlot + (k * direction);
+            ArgbColor nextColor = InterpolateColor(startColor, endColor, k, steps);
+            if (!Colors[slot].EqualsArgb(nextColor))
+            {
+                builder ??= Colors.ToBuilder();
+                builder[slot] = nextColor;
+            }
+        }
+
+        return builder is null ? this : new Palette(builder.ToImmutable());
+    }
+
     public void ForEach(Action<ArgbColor, int> action)
     {
         for (int i = 0; i < Colors.Count; i++)

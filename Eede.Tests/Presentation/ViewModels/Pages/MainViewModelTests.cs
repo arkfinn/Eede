@@ -1031,6 +1031,243 @@ public class MainViewModelTests
         m16Btn!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
         Assert.That(menu.Magnification.Value, Is.EqualTo(16f));
     }
+
+    private MainViewModel CreateMainViewModelWithRealSessionProvider(out DrawingSessionProvider realProvider)
+    {
+        realProvider = new DrawingSessionProvider();
+        realProvider.Update(new DrawingSession(Picture.CreateEmpty(new PictureSize(32, 32))));
+        var drawingSessionVM = new DrawingSessionViewModel(realProvider);
+        var drawableCanvasVM = new DrawableCanvasViewModel(
+            _globalState,
+            _addFrameProviderMock.Object,
+            _clipboardMock.Object,
+            _bitmapAdapterMock.Object,
+            realProvider,
+            _SelectionClipboardMock.Object,
+            _interactionCoordinatorMock.Object);
+        var checkUpdateUseCase = new Eede.Application.UseCase.Updates.CheckUpdateUseCase(_appUpdaterMock.Object);
+        var welcomeVM = new WelcomeViewModel(_settingsRepositoryMock.Object, new Mock<IExternalBrowserLauncher>().Object, _appUpdaterMock.Object, checkUpdateUseCase);
+        return new MainViewModel(
+            _globalState,
+            _clipboardMock.Object,
+            _bitmapAdapterMock.Object,
+            _pictureRepositoryMock.Object,
+            _drawStyleFactoryMock.Object,
+            _transformImageUseCaseMock.Object,
+            _scalingImageUseCaseMock.Object,
+            _transferImageToCanvasUseCaseMock.Object,
+            _transferImageFromCanvasUseCaseMock.Object,
+            realProvider,
+            drawableCanvasVM,
+            _animationViewModel,
+            drawingSessionVM,
+            _paletteContainerViewModel,
+            _PictureFileIOMock.Object,
+            new Mock<IThemeDetector>().Object,
+            _loadSettingsUseCaseMock.Object,
+            _saveSettingsUseCaseMock.Object,
+            welcomeVM,
+            () => new DockPictureViewModel(_globalState, _animationViewModel, _bitmapAdapterMock.Object, _PictureFileIOMock.Object),
+            () => null!,
+            _appUpdaterMock.Object,
+            checkUpdateUseCase);
+    }
+
+    [AvaloniaTest]
+    public async Task PaletteApplyAndGradient_ShouldIntegrateWithGlobalUndoRedoAndFocusTargetTab()
+    {
+        var mainVM = CreateMainViewModelWithRealSessionProvider(out _);
+        var tab1 = mainVM.PaletteContainerViewModel.Tabs[0];
+        var endColor = new ArgbColor(255, 0, 0, 200);
+        tab1.Palette = tab1.Palette.Apply(2, endColor);
+
+        // 別タブを追加して切り替えテスト準備
+        var tab2 = new PaletteTabViewModel(Palette.Create().Apply(0, new ArgbColor(255, 10, 20, 30)), filePath: null, isClosable: true, title: "tab2");
+        mainVM.PaletteContainerViewModel.Tabs.Add(tab2);
+        mainVM.PaletteContainerViewModel.SelectedTab = tab1;
+
+        // 1. 単一色配置 (スロット 5)
+        var red = new ArgbColor(255, 200, 0, 0);
+        mainVM.PenColor = red;
+        await mainVM.PaletteContainerViewModel.ApplyColorCommand.Execute(5).ToTask();
+        Assert.That(tab1.Palette.Fetch(5), Is.EqualTo(red));
+        Assert.That(mainVM.DrawingSessionViewModel.CurrentSession.CanUndo(), Is.True);
+
+        // 2. グラデーション適用 (スロット 0 -> 2)
+        await mainVM.PaletteContainerViewModel.ApplyGradientCommand.Execute((0, 2)).ToTask();
+        Assert.Multiple(() =>
+        {
+            Assert.That(tab1.Palette.Fetch(0), Is.EqualTo(red));
+            Assert.That(tab1.Palette.Fetch(1), Is.EqualTo(new ArgbColor(255, 100, 0, 100)));
+            Assert.That(tab1.Palette.Fetch(2), Is.EqualTo(endColor));
+        });
+
+        // 別タブに切り替えてから Undo -> tab1 が自動選択されてグラデーションが戻る
+        mainVM.PaletteContainerViewModel.SelectedTab = tab2;
+        await mainVM.DrawingSessionViewModel.UndoCommand.Execute().ToTask();
+        Assert.Multiple(() =>
+        {
+            Assert.That(mainVM.PaletteContainerViewModel.SelectedTab, Is.SameAs(tab1));
+            Assert.That(tab1.Palette.Fetch(0), Is.EqualTo(new ArgbColor(0, 0, 0, 0)));
+            Assert.That(tab1.Palette.Fetch(1), Is.EqualTo(new ArgbColor(0, 0, 0, 0)));
+            Assert.That(tab1.Palette.Fetch(2), Is.EqualTo(endColor));
+            Assert.That(tab1.Palette.Fetch(5), Is.EqualTo(red));
+            Assert.That(mainVM.DrawingSessionViewModel.CurrentSession.CanRedo(), Is.True, "Undo 復元時に Redo スタックが破壊されないこと");
+        });
+
+        // さらに Undo -> 単一色配置も戻る
+        await mainVM.DrawingSessionViewModel.UndoCommand.Execute().ToTask();
+        Assert.Multiple(() =>
+        {
+            Assert.That(tab1.Palette.Fetch(5), Is.EqualTo(new ArgbColor(0, 0, 0, 0)));
+            Assert.That(mainVM.DrawingSessionViewModel.CurrentSession.CanUndo(), Is.False);
+            Assert.That(mainVM.DrawingSessionViewModel.CurrentSession.CanRedo(), Is.True);
+        });
+
+        // 別タブに切り替えてから Redo 2回 -> 両操作が復元される
+        mainVM.PaletteContainerViewModel.SelectedTab = tab2;
+        await mainVM.DrawingSessionViewModel.RedoCommand.Execute().ToTask();
+        Assert.Multiple(() =>
+        {
+            Assert.That(mainVM.PaletteContainerViewModel.SelectedTab, Is.SameAs(tab1));
+            Assert.That(tab1.Palette.Fetch(5), Is.EqualTo(red));
+        });
+
+        mainVM.PaletteContainerViewModel.SelectedTab = tab2;
+        await mainVM.DrawingSessionViewModel.RedoCommand.Execute().ToTask();
+        Assert.Multiple(() =>
+        {
+            Assert.That(mainVM.PaletteContainerViewModel.SelectedTab, Is.SameAs(tab1));
+            Assert.That(tab1.Palette.Fetch(0), Is.EqualTo(red));
+            Assert.That(tab1.Palette.Fetch(1), Is.EqualTo(new ArgbColor(255, 100, 0, 100)));
+            Assert.That(tab1.Palette.Fetch(2), Is.EqualTo(endColor));
+        });
+    }
+
+    [AvaloniaTest]
+    public async Task PaletteUndoRedo_WhenTargetTabWasClosed_ShouldSkipSafelyWithoutException()
+    {
+        var mainVM = CreateMainViewModelWithRealSessionProvider(out _);
+        var closableTab = new PaletteTabViewModel(Palette.Create(), filePath: null, isClosable: true, title: "temp2");
+        mainVM.PaletteContainerViewModel.Tabs.Add(closableTab);
+        mainVM.PaletteContainerViewModel.SelectedTab = closableTab;
+
+        mainVM.PenColor = new ArgbColor(255, 50, 100, 150);
+        await mainVM.PaletteContainerViewModel.ApplyColorCommand.Execute(1).ToTask();
+
+        // タブを閉じる（コレクションから削除）
+        mainVM.PaletteContainerViewModel.Tabs.Remove(closableTab);
+        mainVM.PaletteContainerViewModel.SelectedTab = mainVM.PaletteContainerViewModel.Tabs[0];
+
+        Assert.DoesNotThrowAsync(async () =>
+        {
+            await mainVM.DrawingSessionViewModel.UndoCommand.Execute().ToTask();
+            await mainVM.DrawingSessionViewModel.RedoCommand.Execute().ToTask();
+        });
+        Assert.That(mainVM.PaletteContainerViewModel.SelectedTab, Is.SameAs(mainVM.PaletteContainerViewModel.Tabs[0]));
+    }
+
+    [AvaloniaTest]
+    public async Task LoadPictureCommand_WhenSameFileIsAlreadyOpen_DoesNotDuplicateTab()
+    {
+        var mainVM = CreateMainViewModel();
+        var dummyPicture = Picture.CreateEmpty(new PictureSize(16, 16));
+        _PictureFileIOMock.Setup(x => x.LoadAsync(It.IsAny<FilePath>())).ReturnsAsync(dummyPicture);
+
+        var storageMock = new Mock<IFileStorage>();
+        var uri1 = new Uri("file:///C:/test/SameFile.png");
+        var uri2 = new Uri("file:///c:/test/samefile.png");
+        storageMock.SetupSequence(x => x.OpenFilePickerAsync())
+            .ReturnsAsync(uri1)
+            .ReturnsAsync(uri2);
+        mainVM.FileStorage = storageMock.Object;
+
+        await mainVM.LoadPictureCommand.Execute(storageMock.Object).ToTask();
+        var firstVm = mainVM.Pictures.Single();
+
+        DockPictureViewModel? activated = null;
+        mainVM.PictureActivationRequested += (_, vm) => activated = vm;
+
+        await mainVM.LoadPictureCommand.Execute(storageMock.Object).ToTask();
+
+        Assert.That(mainVM.Pictures.Count, Is.EqualTo(1), "同一ファイルを再度開いても二重タブにならないこと");
+        Assert.That(mainVM.Pictures[0], Is.SameAs(firstVm));
+        Assert.That(activated, Is.SameAs(firstVm), "既存タブのアクティブ化要求が発火すること");
+
+        // blob: 仮想 URI も重複防止・アクティブ化されること
+        var blobUri = new Uri($"blob:http://localhost:5000/{Guid.NewGuid():N}");
+        var blobStorage = new Mock<IFileStorage>();
+        blobStorage.Setup(x => x.OpenFilePickerAsync()).ReturnsAsync(blobUri);
+        await mainVM.LoadPictureCommand.Execute(blobStorage.Object).ToTask();
+        var blobVm = mainVM.Pictures.Last();
+        activated = null;
+        await mainVM.LoadPictureCommand.Execute(blobStorage.Object).ToTask();
+        Assert.That(mainVM.Pictures.Count, Is.EqualTo(2));
+        Assert.That(activated, Is.SameAs(blobVm));
+
+        // 無名ドキュメント (FilePath.Empty) は複数共存できること
+        var untitled1 = new DockPictureViewModel(_globalState, _animationViewModel, _bitmapAdapterMock.Object, _PictureFileIOMock.Object);
+        var untitled2 = new DockPictureViewModel(_globalState, _animationViewModel, _bitmapAdapterMock.Object, _PictureFileIOMock.Object);
+        mainVM.Pictures.Add(untitled1);
+        mainVM.Pictures.Add(untitled2);
+        Assert.That(mainVM.Pictures.Count, Is.EqualTo(4));
+    }
+
+    [AvaloniaTest]
+    public async Task CloseAndReopenLocalFile_InvalidatesCacheAndLoadsLatestDiskContent()
+    {
+        var codec = new Eede.Infrastructure.Pictures.SkiaSharpPictureCodec();
+        var realRepo = new PictureRepository(new AvaloniaBitmapAdapter(), codec);
+        _settingsRepositoryMock.Setup(x => x.LoadAsync()).ReturnsAsync(new AppSettings());
+        var realFileIO = new PictureFileIO(
+            new SavePictureUseCase(realRepo, _settingsRepositoryMock.Object),
+            new LoadPictureUseCase(realRepo, _settingsRepositoryMock.Object));
+
+        var checkUpdateUseCase = new Eede.Application.UseCase.Updates.CheckUpdateUseCase(_appUpdaterMock.Object);
+        var welcomeVM = new WelcomeViewModel(_settingsRepositoryMock.Object, new Mock<IExternalBrowserLauncher>().Object, _appUpdaterMock.Object, checkUpdateUseCase);
+        var mainVM = new MainViewModel(
+            _globalState, _clipboardMock.Object, new AvaloniaBitmapAdapter(), realRepo,
+            _drawStyleFactoryMock.Object, _transformImageUseCaseMock.Object, _scalingImageUseCaseMock.Object,
+            _transferImageToCanvasUseCaseMock.Object, _transferImageFromCanvasUseCaseMock.Object,
+            _drawingSessionProviderMock.Object, _drawableCanvasViewModel, _animationViewModel,
+            _drawingSessionViewModel, _paletteContainerViewModel, realFileIO,
+            new Mock<IThemeDetector>().Object, _loadSettingsUseCaseMock.Object, _saveSettingsUseCaseMock.Object,
+            welcomeVM,
+            () => new DockPictureViewModel(_globalState, _animationViewModel, new AvaloniaBitmapAdapter(), realFileIO),
+            () => null!, _appUpdaterMock.Object, checkUpdateUseCase);
+
+        var tempPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"eede_e2e_reopen_{Guid.NewGuid():N}.png");
+        try
+        {
+            var red = Picture.Create(new PictureSize(1, 1), [0, 0, 255, 255]);
+            var green = Picture.Create(new PictureSize(1, 1), [0, 255, 0, 255]);
+            var redBytes = codec.EncodeToPng(red);
+            await System.IO.File.WriteAllBytesAsync(tempPath, redBytes);
+            AvaloniaFileStorage.RegisterCacheData(tempPath, redBytes, System.IO.Path.GetFileName(tempPath));
+
+            var storageMock = new Mock<IFileStorage>();
+            storageMock.Setup(x => x.OpenFilePickerAsync()).ReturnsAsync(new Uri(tempPath));
+
+            // 1回目オープン -> 赤
+            await mainVM.LoadPictureCommand.Execute(storageMock.Object).ToTask();
+            var opened = mainVM.Pictures.Single();
+            Assert.That(opened.PictureBuffer.PickColor(new Position(0, 0)), Is.EqualTo(new ArgbColor(255, 255, 0, 0)));
+
+            // 閉じる -> キャッシュ無効化
+            mainVM.Pictures.Remove(opened);
+            Assert.That(await AvaloniaFileStorage.TryOpenReadStreamStaticAsync(tempPath), Is.Null);
+
+            // ディスク更新 -> 再オープンで緑が読まれること
+            await System.IO.File.WriteAllBytesAsync(tempPath, codec.EncodeToPng(green));
+            await mainVM.LoadPictureCommand.Execute(storageMock.Object).ToTask();
+            var reopened = mainVM.Pictures.Single();
+            Assert.That(reopened.PictureBuffer.PickColor(new Position(0, 0)), Is.EqualTo(new ArgbColor(255, 0, 255, 0)));
+        }
+        finally
+        {
+            if (System.IO.File.Exists(tempPath)) System.IO.File.Delete(tempPath);
+        }
+    }
 }
 
 

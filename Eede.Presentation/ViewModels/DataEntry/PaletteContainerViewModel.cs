@@ -25,15 +25,18 @@ public partial class PaletteContainerViewModel : ViewModelBase
     [Reactive] public partial ArgbColor SelectedColor { get; set; }
 
     public ReactiveCommand<int, RxVoid> ApplyColorCommand { get; }
+    public ReactiveCommand<(int StartSlot, int EndSlot), RxVoid> ApplyGradientCommand { get; }
     public ReactiveCommand<int, RxVoid> FetchColorCommand { get; }
     public ReactiveCommand<(int SourceSlot, int TargetSlot), RxVoid> ReplaceColorCommand { get; }
 
     public event Action<ArgbColor>? OnFetchColor;
     public event Func<ArgbColor>? OnApplyColor;
     public event Action<ArgbColor, ArgbColor>? OnReplaceColor;
+    public event Action<PaletteTabViewModel, Palette, Palette>? OnPaletteUpdated;
 
     public bool IsBrowserPlatform => OperatingSystem.IsBrowser();
     public bool IsDesktopPlatform => !OperatingSystem.IsBrowser();
+    public IFileStorage? FileStorage { get; set; }
 
     public ReactiveCommand<IFileStorage?, RxVoid> LoadPaletteCommand { get; }
     public ReactiveCommand<PaletteTabViewModel, RxVoid> SaveTabCommand { get; }
@@ -82,6 +85,7 @@ public partial class PaletteContainerViewModel : ViewModelBase
         SelectedTab = Tabs[0];
 
         ApplyColorCommand = ReactiveCommand.Create<int>(ExecuteApplyColor);
+        ApplyGradientCommand = ReactiveCommand.Create<(int StartSlot, int EndSlot)>(ExecuteApplyGradient);
         FetchColorCommand = ReactiveCommand.Create<int>(ExecuteFetchColor);
         ReplaceColorCommand = ReactiveCommand.Create<(int SourceSlot, int TargetSlot)>(ExecuteReplaceColor);
 
@@ -91,9 +95,23 @@ public partial class PaletteContainerViewModel : ViewModelBase
         SavePaletteAsCommand = ReactiveCommand.CreateFromTask<IFileStorage?>(ExecuteSavePaletteAs);
         CloseTabCommand = ReactiveCommand.CreateFromTask<PaletteTabViewModel>(tab => TryCloseTabAsync(tab));
         CloseOthersCommand = ReactiveCommand.CreateFromTask<PaletteTabViewModel>(ExecuteCloseOthers);
-        SelectTabCommand = ReactiveCommand.Create<PaletteTabViewModel>(tab => { SelectedTab = tab; });
+        SelectTabCommand = ReactiveCommand.Create<PaletteTabViewModel>(tab => { if (tab != null) SelectedTab = tab; });
+
+        SubscribeCommandExceptions(LoadPaletteCommand, nameof(LoadPaletteCommand));
+        SubscribeCommandExceptions(SaveTabCommand, nameof(SaveTabCommand));
+        SubscribeCommandExceptions(SavePaletteCommand, nameof(SavePaletteCommand));
+        SubscribeCommandExceptions(SavePaletteAsCommand, nameof(SavePaletteAsCommand));
+        SubscribeCommandExceptions(CloseTabCommand, nameof(CloseTabCommand));
+        SubscribeCommandExceptions(CloseOthersCommand, nameof(CloseOthersCommand));
+        SubscribeCommandExceptions(SelectTabCommand, nameof(SelectTabCommand));
 
         Tabs.CollectionChanged += (s, e) => SaveSession();
+    }
+
+    private static void SubscribeCommandExceptions(IHandleObservableErrors command, string commandName)
+    {
+        command.ThrownExceptions.Subscribe(ex =>
+            System.Diagnostics.Trace.WriteLine($"[PaletteContainerViewModel] {commandName} error: {ex}"));
     }
 
     private async void SaveSession()
@@ -118,11 +136,37 @@ public partial class PaletteContainerViewModel : ViewModelBase
     private void ExecuteApplyColor(int number)
     {
         if (SelectedTab == null) return;
+        if (number < 0 || number >= Palette.MAX_LENGTH) return;
 
         ArgbColor? color = OnApplyColor?.Invoke();
         if (color == null) return;
 
-        SelectedTab.Palette = SelectedTab.Palette.Apply(number, color.Value);
+        Palette before = SelectedTab.Palette;
+        Palette after = before.Apply(number, color.Value);
+        if (before.Equals(after)) return;
+
+        SelectedTab.Palette = after;
+        OnPaletteUpdated?.Invoke(SelectedTab, before, after);
+    }
+
+    private void ExecuteApplyGradient((int StartSlot, int EndSlot) args)
+    {
+        if (SelectedTab == null) return;
+        if (args.StartSlot < 0 || args.StartSlot >= Palette.MAX_LENGTH ||
+            args.EndSlot < 0 || args.EndSlot >= Palette.MAX_LENGTH)
+        {
+            return;
+        }
+
+        ArgbColor? color = OnApplyColor?.Invoke();
+        if (color == null) return;
+
+        Palette before = SelectedTab.Palette;
+        Palette after = before.ApplyGradient(args.StartSlot, color.Value, args.EndSlot);
+        if (before.Equals(after)) return;
+
+        SelectedTab.Palette = after;
+        OnPaletteUpdated?.Invoke(SelectedTab, before, after);
     }
 
     private void ExecuteFetchColor(int number)
@@ -366,49 +410,63 @@ public partial class PaletteContainerViewModel : ViewModelBase
         }
     }
 
-    private async Task ExecuteSaveTab(PaletteTabViewModel tab)
+    private bool TrySavePaletteToFile(PaletteTabViewModel tab, string filePath)
     {
-        if (tab.FilePath == null) return;
-        
-        _paletteRepository.Save(tab.Palette, tab.FilePath);
-        tab.ResetDirty();
+        try
+        {
+            _paletteRepository.Save(tab.Palette, filePath);
+            tab.FilePath = filePath;
+            tab.ResetDirty();
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or System.IO.IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException)
+        {
+            System.Diagnostics.Trace.WriteLine($"Failed to save palette '{filePath}': {ex.Message}");
+            return false;
+        }
+    }
+
+    private Task ExecuteSaveTab(PaletteTabViewModel? tab)
+    {
+        if (tab == null || string.IsNullOrEmpty(tab.FilePath)) return Task.CompletedTask;
+
+        TrySavePaletteToFile(tab, tab.FilePath);
+        return Task.CompletedTask;
     }
 
     private async Task ExecuteSavePalette(IFileStorage? storage)
     {
         if (SelectedTab == null) return;
 
+        var targetStorage = storage ?? FileStorage;
         if (string.IsNullOrEmpty(SelectedTab.FilePath) || IsBrowserPlatform)
         {
-            await ExecuteSavePaletteAs(storage);
+            await ExecuteSavePaletteAs(targetStorage);
             return;
         }
 
-        _paletteRepository.Save(SelectedTab.Palette, SelectedTab.FilePath);
-        SelectedTab.ResetDirty();
+        TrySavePaletteToFile(SelectedTab, SelectedTab.FilePath);
     }
 
     private async Task<bool> SaveTabAsAsync(PaletteTabViewModel tab, IFileStorage? storage)
     {
-        if (storage == null) return false;
+        var targetStorage = storage ?? FileStorage;
+        if (targetStorage == null) return false;
 
-        Uri? result = await storage.SavePaletteFilePickerAsync();
+        Uri? result = await targetStorage.SavePaletteFilePickerAsync();
         if (result == null) return false;
 
         string pathStr = result.IsAbsoluteUri ? (result.IsFile ? result.LocalPath : result.ToString()) : result.OriginalString;
 
         if (!IsBrowserPlatform && (result.IsAbsoluteUri && result.IsFile))
         {
-            _paletteRepository.Save(tab.Palette, pathStr);
-            tab.FilePath = pathStr;
-            tab.ResetDirty();
-            return true;
+            return TrySavePaletteToFile(tab, pathStr);
         }
 
         string extension = System.IO.Path.GetExtension(pathStr);
         try
         {
-            await using var stream = await storage.OpenWriteStreamAsync(result);
+            await using var stream = await targetStorage.OpenWriteStreamAsync(result);
             _paletteRepository.Save(tab.Palette, stream, extension);
             tab.FilePath = pathStr;
             tab.ResetDirty();
@@ -429,24 +487,36 @@ public partial class PaletteContainerViewModel : ViewModelBase
 
     public Interaction<PaletteTabViewModel, SaveAlertResult> ConfirmCloseInteraction { get; } = new();
 
-    private async Task<bool> TryCloseTabAsync(PaletteTabViewModel tab, IFileStorage? storage = null)
+    private async Task<bool> TryCloseTabAsync(PaletteTabViewModel? tab, IFileStorage? storage = null)
     {
-        if (!tab.IsClosable) return false;
+        if (tab == null || !tab.IsClosable || !Tabs.Contains(tab)) return false;
 
         if (tab.IsDirty)
         {
-            var result = await ConfirmCloseInteraction.Handle(tab).ToTask();
+            SaveAlertResult result;
+            try
+            {
+                result = await ConfirmCloseInteraction.Handle(tab).ToTask();
+            }
+            catch (UnhandledInteractionException<PaletteTabViewModel, SaveAlertResult> ex)
+            {
+                System.Diagnostics.Trace.WriteLine($"[PaletteContainerViewModel] ConfirmCloseInteraction has no registered handler for '{tab.Title}': {ex.Message}");
+                return false;
+            }
+
             switch (result)
             {
                 case SaveAlertResult.Save:
                     if (tab.FilePath != null && !IsBrowserPlatform)
                     {
-                        _paletteRepository.Save(tab.Palette, tab.FilePath);
-                        tab.ResetDirty();
+                        if (!TrySavePaletteToFile(tab, tab.FilePath))
+                        {
+                            return false;
+                        }
                     }
                     else
                     {
-                        if (!await SaveTabAsAsync(tab, storage))
+                        if (!await SaveTabAsAsync(tab, storage ?? FileStorage))
                         {
                             return false;
                         }
@@ -472,9 +542,11 @@ public partial class PaletteContainerViewModel : ViewModelBase
         return true;
     }
 
-    private async Task ExecuteCloseOthers(PaletteTabViewModel tab)
+    private async Task ExecuteCloseOthers(PaletteTabViewModel? tab)
     {
-        var others = Tabs.Where(t => t != tab).ToList();
+        if (tab == null) return;
+
+        var others = Tabs.Where(t => t != tab && t.IsClosable).ToList();
         foreach (var other in others)
         {
             if (Tabs.Count <= 1) break;

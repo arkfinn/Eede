@@ -159,9 +159,12 @@ public partial class PaletteContainer : ReactiveUserControl<PaletteContainerView
             return;
         }
 
-        string displayName = string.IsNullOrEmpty(interaction.Input.FilePath)
+        string rawName = string.IsNullOrEmpty(interaction.Input.FilePath)
             ? interaction.Input.CustomTitle
             : interaction.Input.FilePath;
+        string displayName = string.IsNullOrEmpty(rawName)
+            ? "パレット"
+            : $"パレット「{rawName}」";
         var result = await Views.Pages.MainView.ShowSaveAlertDialogAsync(displayName, this);
         interaction.SetOutput(result);
     }

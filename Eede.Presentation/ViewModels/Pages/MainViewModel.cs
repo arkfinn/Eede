@@ -1008,6 +1008,7 @@ public partial class MainViewModel : ViewModelBase
             if (Pictures.Count == 0)
             {
                 WelcomeViewModel.LoadRecentFilesCommand.Execute().Subscribe();
+                _ = _sessionStorage?.ClearSessionAsync();
             }
         }
         _coordinator?.NotifyDirty();
